@@ -156,6 +156,104 @@ server.registerTool(
   }
 );
 
+server.registerTool(
+  "get_movies_in_theaters",
+  {
+    title: "Get movies currently in theaters",
+    description:
+      "Return movies currently in theaters in a given country, optionally filtered by MPAA rating. Uses TMDB. Requires TMDB_API_KEY env var (free signup at themoviedb.org).",
+    inputSchema: {
+      region: z
+        .string()
+        .optional()
+        .describe("ISO 3166-1 alpha-2 country code (e.g. 'US', 'GB', 'CA'). Defaults to US."),
+      rating: z
+        .string()
+        .optional()
+        .describe("MPAA-style certification filter (e.g. 'G', 'PG', 'PG-13', 'R', 'NC-17'). Defaults to no filter."),
+      limit: z
+        .number()
+        .int()
+        .min(1)
+        .max(20)
+        .optional()
+        .describe("Maximum results to return. Defaults to 10."),
+    },
+  },
+  async ({ region, rating, limit }) => {
+    const apiKey = process.env.TMDB_API_KEY;
+    if (!apiKey) {
+      return {
+        isError: true,
+        content: [
+          {
+            type: "text",
+            text: "TMDB_API_KEY environment variable is not set. Get one free at themoviedb.org.",
+          },
+        ],
+      };
+    }
+    const country = (region ?? "US").toUpperCase();
+    const cap = limit ?? 10;
+
+    try {
+      const url = new URL("https://api.themoviedb.org/3/discover/movie");
+      url.searchParams.set("with_release_type", "3");
+      url.searchParams.set("region", country);
+      url.searchParams.set("sort_by", "popularity.desc");
+      const today = new Date();
+      const sixWeeksAgo = new Date(today.getTime() - 42 * 24 * 60 * 60 * 1000);
+      url.searchParams.set("primary_release_date.gte", sixWeeksAgo.toISOString().slice(0, 10));
+      url.searchParams.set("primary_release_date.lte", today.toISOString().slice(0, 10));
+      if (rating) {
+        url.searchParams.set("certification_country", country);
+        url.searchParams.set("certification", rating);
+      }
+
+      const res = await fetch(url, {
+        headers: { Authorization: `Bearer ${apiKey}`, Accept: "application/json" },
+      });
+      if (!res.ok) {
+        return {
+          isError: true,
+          content: [{ type: "text", text: `TMDB request failed: ${res.status} ${res.statusText}` }],
+        };
+      }
+      const data = (await res.json()) as {
+        results?: {
+          title: string;
+          release_date: string;
+          overview: string;
+          vote_average: number;
+          id: number;
+        }[];
+      };
+
+      const movies = (data.results ?? []).slice(0, cap).map((m) => ({
+        title: m.title,
+        release_date: m.release_date,
+        rating: rating ?? null,
+        vote_average: m.vote_average,
+        overview: m.overview,
+      }));
+
+      return {
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify({ region: country, filter_rating: rating ?? null, results: movies }),
+          },
+        ],
+      };
+    } catch (err) {
+      return {
+        isError: true,
+        content: [{ type: "text", text: `Movie lookup failed: ${(err as Error).message}` }],
+      };
+    }
+  }
+);
+
 async function main() {
   const transport = new StdioServerTransport();
   await server.connect(transport);
